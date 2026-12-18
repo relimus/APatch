@@ -16,7 +16,7 @@ use libc::{
     pthread_sigmask, sigaddset, sigemptyset, sigset_t, sigwait, waitpid, winsize,
 };
 use rustix::{
-    fs::{Mode, OFlags, open},
+    fs::{Mode, OFlags, fstat, open},
     io::dup,
     ioctl::{Getter, Opcode, ioctl, opcode},
     process::setsid,
@@ -170,6 +170,42 @@ fn create_transfer(ptmx: OwnedFd) -> Result<()> {
     exit(code)
 }
 
+fn tty_owner(tty_in: bool, tty_out: bool, tty_err: bool) -> Option<(u32, u32)> {
+    let st = if tty_in {
+        fstat(stdin())
+    } else if tty_out {
+        fstat(stdout())
+    } else if tty_err {
+        fstat(stderr())
+    } else {
+        return None;
+    }
+    .ok()?;
+    Some((st.st_uid as u32, st.st_gid as u32))
+}
+
+struct FsIdentityGuard {
+    fsuid: libc::uid_t,
+    fsgid: libc::gid_t,
+}
+
+impl FsIdentityGuard {
+    fn new(uid: u32, gid: u32) -> Self {
+        let fsuid = unsafe { libc::setfsuid(uid as libc::uid_t) } as libc::uid_t;
+        let fsgid = unsafe { libc::setfsgid(gid as libc::gid_t) } as libc::gid_t;
+        Self { fsuid, fsgid }
+    }
+}
+
+impl Drop for FsIdentityGuard {
+    fn drop(&mut self) {
+        unsafe {
+            libc::setfsgid(self.fsgid);
+            libc::setfsuid(self.fsuid);
+        }
+    }
+}
+
 pub fn prepare_pty() -> Result<()> {
     let tty_in = isatty(stdin());
     let tty_out = isatty(stdout());
@@ -183,7 +219,11 @@ pub fn prepare_pty() -> Result<()> {
         pts_path = "/dev/pts".to_string();
     }
     let ptmx_path = format!("{}/ptmx", pts_path);
-    let ptmx_fd = open(ptmx_path, OFlags::RDWR, Mode::empty())?;
+    let owner = tty_owner(tty_in, tty_out, tty_err);
+    let ptmx_fd = {
+        let _guard = owner.map(|(uid, gid)| FsIdentityGuard::new(uid, gid));
+        open(ptmx_path, OFlags::RDWR, Mode::empty())?
+    };
     grantpt(&ptmx_fd)?;
     unlockpt(&ptmx_fd)?;
     let pty_num = get_pty_num(&ptmx_fd)?;

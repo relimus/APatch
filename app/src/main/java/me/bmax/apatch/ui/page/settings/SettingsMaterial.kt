@@ -60,6 +60,7 @@ import me.bmax.apatch.ui.component.UninstallType
 import me.bmax.apatch.ui.component.material.BaseWidget
 import me.bmax.apatch.ui.component.material.SegmentedColumn
 import me.bmax.apatch.ui.component.settingsitem.ArrowItem
+import me.bmax.apatch.ui.component.settingsitem.DropdownItem
 import me.bmax.apatch.ui.component.settingsitem.SwitchItem
 import me.bmax.apatch.ui.navigation.LocalNavigator
 import me.bmax.apatch.ui.page.patch.PatchMode
@@ -143,16 +144,25 @@ fun SettingScreenMaterial(
                         }
                     }
 
-                    // Hide SELinux modification
+                    // SELinux mode
                     if (uiState.isKpatchReady && uiState.isApatchReady) {
                         item {
-                            SwitchItem(
-                                title = stringResource(R.string.settings_selinux_hide),
-                                summary = stringResource(R.string.settings_selinux_hide_summary),
+                            val selinuxModeItems = listOf(
+                                stringResource(R.string.settings_selinux_mode_magiskpolicy),
+                                stringResource(R.string.settings_selinux_mode_hide),
+                                stringResource(R.string.settings_selinux_mode_avc),
+                            )
+                            DropdownItem(
+                                title = stringResource(R.string.settings_selinux_mode),
+                                summary = stringResource(R.string.settings_selinux_mode_summary),
+                                items = selinuxModeItems,
+                                selectedIndex = uiState.selinuxMode.ordinal,
                                 icon = Icons.Filled.Security,
-                                checked = uiState.selinuxHideEnabled,
-                                enabled = uiState.kernelSupported || uiState.selinuxHideEnabled,
-                                onCheckedChange = { viewModel.requestSelinuxHide(it) }
+                                onSelectedIndexChange = { index ->
+                                    SelinuxMode.entries.getOrNull(index)?.let {
+                                        viewModel.requestSelinuxMode(it)
+                                    }
+                                }
                             )
                         }
                     }

@@ -11,12 +11,13 @@ use std::{
 };
 
 use anyhow::{Ok, Result, bail};
+use extattr::{Flags as XattrFlags, fgetxattr, fsetxattr};
 use libc::{
     EINTR, SIG_BLOCK, SIG_UNBLOCK, SIGWINCH, TIOCGWINSZ, TIOCSWINSZ, fork,
     pthread_sigmask, sigaddset, sigemptyset, sigset_t, sigwait, waitpid, winsize,
 };
 use rustix::{
-    fs::{Mode, OFlags, fstat, open},
+    fs::{Mode, OFlags, fstat, fstatfs, open},
     io::dup,
     ioctl::{Getter, Opcode, ioctl, opcode},
     process::setsid,
@@ -184,6 +185,15 @@ fn tty_owner(tty_in: bool, tty_out: bool, tty_err: bool) -> Option<(u32, u32)> {
     Some((st.st_uid as u32, st.st_gid as u32))
 }
 
+fn tty_selinux_context<F: AsFd>(fd: F) -> Option<Vec<u8>> {
+    if fstatfs(&fd).ok()?.f_type as i64 != libc::DEVPTS_SUPER_MAGIC as i64 {
+        return None;
+    }
+    fgetxattr(fd.as_fd().as_raw_fd(), "security.selinux")
+        .ok()
+        .filter(|con| !con.is_empty())
+}
+
 struct FsIdentityGuard {
     fsuid: libc::uid_t,
     fsgid: libc::gid_t,
@@ -220,6 +230,15 @@ pub fn prepare_pty() -> Result<()> {
     }
     let ptmx_path = format!("{}/ptmx", pts_path);
     let owner = tty_owner(tty_in, tty_out, tty_err);
+    let selinux_context = if tty_in {
+        tty_selinux_context(stdin())
+    } else if tty_out {
+        tty_selinux_context(stdout())
+    } else if tty_err {
+        tty_selinux_context(stderr())
+    } else {
+        None
+    };
     let ptmx_fd = {
         let _guard = owner.map(|(uid, gid)| FsIdentityGuard::new(uid, gid));
         open(ptmx_path, OFlags::RDWR, Mode::empty())?
@@ -230,6 +249,11 @@ pub fn prepare_pty() -> Result<()> {
     create_transfer(ptmx_fd)?;
     setsid()?;
     let pty_fd = open(format!("{pts_path}/{pty_num}"), OFlags::RDWR, Mode::empty())?;
+    if let Some(con) = selinux_context.as_deref() {
+        if let Err(e) = fsetxattr(pty_fd.as_raw_fd(), "security.selinux", con, XattrFlags::empty()) {
+            log::warn!("failed to copy tty SELinux context: {e}");
+        }
+    }
     if tty_in {
         dup2_stdin(&pty_fd)?;
     }
